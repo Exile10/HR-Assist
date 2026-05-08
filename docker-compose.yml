@@ -1,0 +1,93 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/php.Dockerfile
+    image: hr-assist/app:dev
+    restart: unless-stopped
+    working_dir: /var/www/html
+    volumes:
+      - ./:/var/www/html
+      - ./docker/opcache-dev.ini:/usr/local/etc/php/conf.d/opcache.ini:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      PHP_OPCACHE_ENABLE: "1"
+    networks: [hra]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports: ["8080:80"]
+    volumes:
+      - ./:/var/www/html:ro
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [app]
+    networks: [hra]
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command: --innodb-redo-log-capacity=536870912
+    environment:
+      MYSQL_DATABASE: hr_assist
+      MYSQL_USER: hr_assist
+      MYSQL_PASSWORD: secret
+      MYSQL_ROOT_PASSWORD: rootsecret
+    volumes:
+      - mysql_data:/var/lib/mysql
+    ports: ["3307:3306"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-prootsecret"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+    networks: [hra]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks: [hra]
+
+  queue:
+    image: hr-assist/app:dev
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: php artisan queue:work --tries=3 --timeout=120 --sleep=2
+    volumes:
+      - ./:/var/www/html
+      - ./docker/opcache-dev.ini:/usr/local/etc/php/conf.d/opcache.ini:ro
+    depends_on: [app, redis, mysql]
+    networks: [hra]
+
+  scheduler:
+    image: hr-assist/app:dev
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: sh -c "while true; do php artisan schedule:run --verbose --no-interaction; sleep 60; done"
+    volumes:
+      - ./:/var/www/html
+      - ./docker/opcache-dev.ini:/usr/local/etc/php/conf.d/opcache.ini:ro
+    depends_on: [app, redis, mysql]
+    networks: [hra]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports: ["8025:8025", "1025:1025"]
+    networks: [hra]
+
+volumes:
+  mysql_data:
+  redis_data:
+
+networks:
+  hra:
+    driver: bridge
